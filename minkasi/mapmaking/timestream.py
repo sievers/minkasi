@@ -8,8 +8,10 @@ try:
     from ..tools import fft
 except ImportError:
     from ..tools import py_fft as fft
-from .map2tod import map2tod_binned_det, map2tod_destriped, map2todbowl
-from .tod2map import tod2map_binned_det, tod2map_destriped, tod2mapbowl
+from .map2tod import map2tod_binned_det, map2tod_destriped, map2todbowl, map2tod_jumps, map2tod_polyscan_leg
+from .tod2map import tod2map_binned_det, tod2map_destriped, tod2mapbowl, tod2map_jumps, prior_tod2map_jumps, tod2map_polyscan_leg
+
+from ..tods.cuts import segs_from_vec
 
 
 def scaled_airmass_from_el(mat):
@@ -528,6 +530,315 @@ class tsStripes(tsGeneric):
     def apply_prior(self, x, Ax):
         xft = fft.fft_r2r(x.params)
         Ax.params = Ax.params + fft.fft_r2r(xft * self.params)
+
+
+
+
+class tsJumps(object):
+    """
+    Class for fitting varying DC levels in timestreams.
+
+    Every continuous segment of data (between masked out samples) gets a DC level fitted to it. 
+    Works similarly to CutsCompact: use jumps_from_array to build the parameters (map) and locations to apply them (imap)
+
+    """
+    def __init__(self, tod):
+        if isinstance(tod, tsJumps):
+            self.ndet = tod.ndet
+            self.nseg = tod.nseg
+            self.imax = tod.imax
+            self.istart = tod.istart
+            self.istop = tod.istop
+        else:
+            ndet = tod.get_ndet() # number of detectors
+            self.ndet = ndet
+            self.nseg = np.zeros(ndet, dtype="int")
+            self.imax = tod.get_ndata() #amount of data points per detector
+            self.istart = [[]] * ndet
+            self.istop = [[]] * ndet
+
+        self.imap = np.zeros(0, dtype="int64")
+        self.map = np.zeros(0)
+
+
+    def get_imap(self):
+        """
+        Make imap for the current "DC" levels.
+        Also initializes an empty map.
+        """
+        n_jump_segs = 0
+        for det in range(self.ndet):
+            n_jump_segs += self.nseg[det] # 1 segment is one parameter
+        print("n_jump_segs is " + repr(n_jump_segs))
+        self.imap = np.zeros((n_jump_segs,2), dtype="int64")
+        icur = 0
+        for det in range(self.ndet):
+            for i in range(self.nseg[det]):
+                istart = det * self.imax + self.istart[det][i]
+                istop = det * self.imax + self.istop[det][i]
+                self.imap[icur][0] = istart
+                self.imap[icur][1] = istop
+                icur += 1
+        self.map = np.zeros(len(self.imap))
+
+
+
+    def jumps_from_array(self, cutmat):
+        """
+        Get jump indexes from a boolean mask.
+
+        Parameters
+        ----------
+        cutmat : NDArray[np.bool_]
+            (ndet, imax) boolean array.
+            False in regions to cut.
+        """
+        for det in range(cutmat.shape[0]):
+            # inverse of the cuts. we want to selecte the parts that are not cut and fit them with jumps
+            nseg, istart, istop = segs_from_vec(~cutmat[det, :])
+            self.nseg[det] = nseg
+            self.istart[det] = istart
+            self.istop[det] = istop
+
+    def tod2map(
+        self,
+        tod,
+        mat = None,
+        do_add: bool = True,
+        do_omp: bool = False,
+    ):
+        """
+        Fill the cuts map from a TOD.
+
+        Parameters
+        ----------
+        tod : Tod | None
+            The Tod to use.
+            Data is loaded from this unless mat is not None.
+        mat : NDArray[np.floating] | None
+            It not None this array will be used for the TOD.
+        do_add : bool, default: True
+            If True then the map is added to.
+        do_omp : bool, default: False
+            Unused variable. Presumably for compatibility.
+        """
+        if mat is None:
+            if tod is None:
+                raise ValueError("Both tod and mat cannot be none")
+            mat = tod.get_data()
+        tod2map_jumps(
+            mat.reshape(-1), # data 1d view
+            self.map, # mat
+            self.imap, # indexes where to apply
+            do_add, # += or = 
+        )
+    def map2tod(
+        self,
+        tod,
+        mat = None,
+        do_add: bool = True,
+        do_omp: bool = False,
+    ):
+        """
+        Fill a TOD from the jumps map.
+
+        Parameters
+        ----------
+        tod : Tod | None
+            The Tod to use.
+            Data is loaded from this unless mat is not None.
+        mat : NDArray[np.floating] | None
+            It not None this array will be used for the TOD.
+        do_add : bool, default: True
+            If True then the TOD is added to.
+        do_omp : bool, default: False
+            Unused variable. Presumably for compatibility.
+        """
+        if mat is None:
+            if tod is None:
+                raise ValueError("Both tod and mat cannot be none")
+            mat = tod.get_data()
+        map2tod_jumps(
+            mat.reshape(-1),
+            self.map,
+            self.imap,
+            do_add,
+        )
+    def dot(self, other = None) -> float:
+        """
+        Take the dot product of Jumps.
+
+        Parameters
+        ----------
+        other : CutsCompact, default: None
+            The CutsCompact to dot with.
+            If None, this instance will dot with itself.
+
+        Returns
+        -------
+        tot : float
+            The dot product of self.map and other.map.
+        """
+        if other is None:
+            other = self
+        return np.dot(self.map, other.map)
+
+    def axpy(self, common, a: float):
+        """
+        Apply an a*x + y operation to the map.
+        self.map is y.
+
+        Parameters
+        ----------
+        common : CutsCompact
+            Cuts object whose map is x.
+        a : float
+            a from equation above.
+        """
+        self.map = self.map + a * common.map
+
+    def get_naive_prior(self, tod):
+        '''
+        Compute the naive prior for jumps
+        '''
+
+        mat = tod.get_data()
+        prior_tod2map_jumps(
+            mat.reshape(-1), # data 1d view
+            self.map, # mat
+            self.imap, # indexes where to apply 
+        )
+
+
+
+    def apply_prior(self, x, Ax):
+        """
+        Apply prior using this jumps.
+        Prior is applied as Ax = Ax + self*x.
+        If self.map is None nothing is done.
+
+        Parameters
+        ----------
+        x : MapType
+            The map to multiply by to make a prior
+        Ax : MapType
+            Map to add prior to.
+        """
+        if self.map is None:
+            return
+        Ax.map = Ax.map + self.map * x.map
+    def copy(self, deep: bool = True):
+        """
+        Make a copy of this jumps.
+
+        Parameters
+        ----------
+        deep : bool
+            If True then map and imap in the copy will be copies not referances.
+
+        Returns
+        -------
+        copy : CutsCompact
+            The copied object.
+        """
+        copy = tsJumps(self)
+        if deep:
+            copy.imap = self.imap.copy()
+            copy.map = self.map.copy()
+        else:
+            copy.imap = self.imap
+            copy.map = self.map
+        return copy
+
+    def __mul__(self, to_mul):
+        """
+        Multiply this jumps with another.
+
+        Parameters
+        ----------
+        to_mul : CutsCompact
+            The CutsCompact containing the map to multiply by.
+        """
+        tt = self.copy()
+        tt.map = self.map * to_mul.map
+        return tt
+    
+    def clear(self):
+        """
+        Zero out self.map.
+        Doesn't clear imap.
+        """
+        self.map[:] = 0
+
+    def write(self, fname=None):
+        """
+        Not currently implemented.
+        Will presumably write out the CutsCompact to disk.
+        """
+        pass
+
+
+
+
+
+class tsPolyScan(tsGeneric):
+    """
+    Class for fitting polynomial to data, (per scan per detector)
+    Requires data to have a 'scan_idxs' key which is a list of indexes at the edges of scans
+    These 
+    
+    """
+    def __init__(self, tod, npoly=4, no_dc = False, poly='leg'):
+        # poly order
+        # scan edges
+        # ill leave the AZ thing in just to appease the gods? 
+        if isinstance(
+            tod, tsPolyScan
+        ):  # we're starting a new instance from an old one, e.g. from copy
+            self.npoly = tod.npoly
+            self.ndet = tod.ndet
+            #are copies required?
+            self.scan_edges = tod.scan_edges.copy()
+            self.nscans = tod.nscans
+            self.params = tod.params.copy()
+            self.no_dc = tod.no_dc
+        else:
+            self.no_dc = no_dc
+            self.npoly = npoly
+            if self.no_dc:
+                n_coeffs = self.npoly
+            else:
+                n_coeffs = self.npoly + 1
+            # self.ndet=tod.info['dat_calib'].shape[0]
+            self.ndet = tod.get_ndet()
+            self.scan_edges = np.array(tod.info['scan_idxs'])
+            self.nscans = len(self.scan_edges) -1 
+            #params are the coefs which are 
+            #plus 1 on the coeffs cause a zeroth orer poly has some points...
+            self.params = np.zeros([self.nscans,self.ndet, n_coeffs])
+            #eventually can include other projection operators for other polynomial types
+            if poly != 'leg':
+                raise ValueError("Currently only leg(endre) poly is supported")
+            
+
+    def map2tod(self, tod, dat=None, do_add=True, do_omp=False):
+        """
+        In place apply of the thing
+        may want to be jitted for speed? need to benchmark
+        """
+        if dat is None:
+            # dat=tod.info['dat_calib']
+            dat = tod.get_data()
+        map2tod_polyscan_leg(dat,self.params, self.scan_edges, self.no_dc, do_add)
+
+    def tod2map(self, tod, dat=None, do_add=True, do_omp=False):
+        """
+        Transpose of the vandermond matrix. annoying numpy doesnt have a way to do it
+        """
+        if dat is None:
+            # dat=tod.info['dat_calib']
+            dat = tod.get_data()
+        tod2map_polyscan_leg(dat, self.params, self.scan_edges, self.no_dc, do_add)
 
 
 class tsBinnedAz(tsGeneric):

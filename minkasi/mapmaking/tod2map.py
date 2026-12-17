@@ -398,3 +398,104 @@ def make_hits(todvec: "TodVec", map: "MapType", do_weights: bool = False) -> "Ma
         print("ending with total hitcount " + repr(tot))
 
     return hits
+
+
+
+@nb.njit(parallel=True)
+def tod2map_jumps(
+    mat: NDArray[np.floating],
+    pars: NDArray[np.floating],
+    imap: NDArray[np.int64],
+    do_add: bool = True,
+):
+    """
+    Bin a TOD into jump params in place.
+
+    Parameters
+    ----------
+    mat : NDArray[np.floating]
+        TOD data array, should be flattened.
+    pars : NDArray[np.floating]
+        Array to fill with the stripe parameters, should be (njumps).
+    imap : NDArray[np.int64]
+        Array of indices where the jumps occur, should be (njumps, 2).
+    do_add : bool, default: True
+        If True then the params are added to pars.
+        If False the contents of pars are overwriten.
+    """
+    if not do_add:
+        pars[:] = 0
+    nseg = imap.shape[0]
+    for seg in nb.prange(nseg):
+        pars[seg] += np.sum(mat[imap[seg][0] : imap[seg] [1]])
+
+
+@nb.njit(parallel=True)
+def prior_tod2map_jumps(
+    mat: NDArray[np.floating],
+    pars: NDArray[np.floating],
+    imap: NDArray[np.int64],
+):
+    """
+    Compute a naive prior for the jump parameters in place. Like tod2map_jumps but mean instead of sum.
+
+    Parameters
+    ----------
+    mat : NDArray[np.floating]
+        TOD data array, should be flattened.
+    pars : NDArray[np.floating]
+        Array to fill with the stripe parameters, should be (njumps).
+    imap : NDArray[np.int64]
+        Array of indices where the jumps occur, should be (njumps, 2).
+    """
+    pars[:] = 0
+    nseg = imap.shape[0]
+    for seg in nb.prange(nseg):
+        pars[seg] += np.mean(mat[imap[seg][0] : imap[seg] [1]])
+
+
+@nb.njit(parallel=True)
+def tod2map_polyscan_leg(
+    dat: NDArray[np.floating],
+    params: NDArray[np.floating],
+    scan_edges: NDArray[np.integer],
+    no_dc: bool,
+    do_add: bool = True
+        
+):
+    if not do_add:
+        params[:] = 0
+
+    npoly = params.shape[2] - 1 + int(no_dc)
+    
+
+    scan_n = scan_edges.size - 1
+    for scan_num in nb.prange(scan_n):
+        scan_edge_left = scan_edges[scan_num]
+        scan_edge_right = scan_edges[scan_num+1]
+        n_data_points = scan_edge_right - scan_edge_left
+        x_eval = np.linspace(-1,1, n_data_points)
+        #make a copy cause we will maybe modifying in place
+        prev = dat[:, scan_edge_left: scan_edge_right]
+
+        coef_idx = 0
+        
+        # zeroth order
+        if not no_dc:
+            params[scan_num, : , coef_idx] += np.sum(prev, axis = 1) #sum along time axis
+            coef_idx += 1
+        
+        
+        if npoly == 0:
+            continue
+        
+        # first order
+        curr = x_eval * prev
+        params[scan_num, : , coef_idx] += np.sum(curr, axis = 1) 
+        coef_idx += 1
+
+        for k in range(1, npoly):
+            nxt = ((2*k + 1) * (x_eval * curr) - k * prev) / (k + 1)
+            params[scan_num, : , coef_idx] += np.sum(nxt, axis = 1)
+            coef_idx += 1
+            prev, curr = curr, nxt

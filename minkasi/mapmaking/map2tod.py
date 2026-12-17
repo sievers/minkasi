@@ -251,6 +251,107 @@ def map2tod_binned_det(
     __map2tod_binned_det_loop(binned, inds, mat, ndet, ndata)
 
 
+
+
+# parallel should be fine as jumps are disjoint?
+@nb.njit(parallel=True)
+def map2tod_jumps(
+    mat: NDArray[np.floating],
+    pars: NDArray[np.floating],
+    imap: NDArray[np.int64],
+    do_add: bool = True,
+):
+    """
+    Unroll a jump map into a TOD inplace.
+
+    Parameters
+    ----------
+    mat : NDArray[np.floating]
+        The array to fill with the TOD, should be (ndet, ndata) treat as flattened.
+    pars : NDArray[np.floating]
+        The jump parameters, should be (njumps,).
+    imap : NDArray[np.int64]
+        The edges of the stripe segments, should be (njumps, 2).
+    do_add : bool, default: True
+        If True then the TOD is added to mat.
+        If False the contents of mat are overwriten.
+    """
+    nseg = imap.shape[0]
+    for seg in nb.prange(nseg):
+        if do_add:
+            mat[imap[seg][0] : imap[seg][1]] += pars[seg]
+        else:
+            mat[imap[seg][0] : imap[seg][1]] = pars[seg]
+
+
+
+@nb.njit()
+def my_legval(x, c, no_dc=False, tensor=True):
+    """
+    Evaluate Legendre series for multiple detectors.
+    See numpy.polynomial.legendre.legval
+
+    x: 1-D sample coordinates.
+    c: 2-D coefficients, shaped (n_coeffs, ndet).
+       With no_dc=True, c[0] multiplies P_1 instead of P_0.
+
+    Returns a float64 array shaped (ndet, len(x)).
+    Only tensor=True and real-valued inputs are supported.
+
+    Was provided by our lord and saviour chadGPT. But seems correct
+    """
+    if not tensor:
+        raise ValueError("my_legval requires tensor=True")
+
+    offset = int(no_dc)
+    degree = c.shape[0] + offset - 1
+    out = np.empty((c.shape[1], x.size), dtype=np.float64)
+
+    for d in range(c.shape[1]):
+        for i in range(x.size):
+            b1 = 0.0
+            b2 = 0.0
+
+            for k in range(degree, -1, -1):
+                # The implicit P_0 coefficient is zero when no_dc=True.
+                ck = c[k - offset, d] if k >= offset else 0.0
+
+                b0 = (
+                    ck
+                    + ((2*k + 1) / (k + 1)) * x[i] * b1
+                    - ((k + 1) / (k + 2)) * b2
+                )
+                b2 = b1
+                b1 = b0
+
+            out[d, i] = b1
+
+    return out
+# techincally i think this can be run parallel because the scans are disjoint
+# but i have no clue if it makes any difference
+@nb.njit(parallel=True)
+def map2tod_polyscan_leg(
+    dat: NDArray[np.floating],
+    params: NDArray[np.floating],
+    scan_edges: NDArray[np.integer],
+    no_dc: bool,
+    do_add: bool = True
+):
+
+    # Am where m is poly coefs and A is the matrix that applies them
+    # except m is 3d (that is scan_number, detector_number, coefs)
+    # dat is 2d (detetor number, data point)
+    if not do_add:
+        dat[:] = 0
+    scan_n = scan_edges.size - 1
+    for scan_num in nb.prange(scan_n):
+        scan_edge_left = scan_edges[scan_num]
+        scan_edge_right = scan_edges[scan_num+1]
+        n_data_points = scan_edge_right - scan_edge_left
+        x_eval = np.linspace(-1,1, n_data_points)
+        poly = my_legval(x_eval, params[scan_num,:,:].T, no_dc)
+        dat[:, scan_edge_left: scan_edge_right] +=  poly
+
 # @nb.njit(parallel=True)
 # def map2tod_binned_det(mat,pars,vec,lims,nbin,do_add=True):
 #    n=mat.shape[1]
