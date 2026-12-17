@@ -47,7 +47,7 @@ to avoid this we can set a system variable to tell the install script to instead
 versions compiled with the makefile.
 
 ```
-export MINKASI_COMPILED=0
+export MINKASI_COMPILED=1
 ```
 
 note that this is only needed during installation, when running `minkasi` will automatically
