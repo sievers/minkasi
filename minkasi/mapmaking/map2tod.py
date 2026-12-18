@@ -251,6 +251,40 @@ def map2tod_binned_det(
     __map2tod_binned_det_loop(binned, inds, mat, ndet, ndata)
 
 
+
+
+# parallel should be fine as jumps are disjoint?
+@nb.njit(parallel=True)
+def map2tod_jumps(
+    mat: NDArray[np.floating],
+    pars: NDArray[np.floating],
+    imap: NDArray[np.int64],
+    do_add: bool = True,
+):
+    """
+    Unroll a jump map into a TOD inplace.
+
+    Parameters
+    ----------
+    mat : NDArray[np.floating]
+        The array to fill with the TOD, should be (ndet, ndata) treat as flattened.
+    pars : NDArray[np.floating]
+        The jump parameters, should be (njumps,).
+    imap : NDArray[np.int64]
+        The edges of the stripe segments, should be (njumps, 2).
+    do_add : bool, default: True
+        If True then the TOD is added to mat.
+        If False the contents of mat are overwriten.
+    """
+    nseg = imap.shape[0]
+    for seg in nb.prange(nseg):
+        if do_add:
+            mat[imap[seg][0] : imap[seg][1]] += pars[seg]
+        else:
+            mat[imap[seg][0] : imap[seg][1]] = pars[seg]
+
+
+
 # @nb.njit(parallel=True)
 # def map2tod_binned_det(mat,pars,vec,lims,nbin,do_add=True):
 #    n=mat.shape[1]

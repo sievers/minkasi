@@ -398,3 +398,57 @@ def make_hits(todvec: "TodVec", map: "MapType", do_weights: bool = False) -> "Ma
         print("ending with total hitcount " + repr(tot))
 
     return hits
+
+
+
+@nb.njit(parallel=True)
+def tod2map_jumps(
+    mat: NDArray[np.floating],
+    pars: NDArray[np.floating],
+    imap: NDArray[np.int64],
+    do_add: bool = True,
+):
+    """
+    Bin a TOD into jump params in place.
+
+    Parameters
+    ----------
+    mat : NDArray[np.floating]
+        TOD data array, should be flattened.
+    pars : NDArray[np.floating]
+        Array to fill with the stripe parameters, should be (njumps).
+    imap : NDArray[np.int64]
+        Array of indices where the jumps occur, should be (njumps, 2).
+    do_add : bool, default: True
+        If True then the params are added to pars.
+        If False the contents of pars are overwriten.
+    """
+    if not do_add:
+        pars[:] = 0
+    nseg = imap.shape[0]
+    for seg in nb.prange(nseg):
+        pars[seg] += np.sum(mat[imap[seg][0] : imap[seg] [1]])
+
+
+@nb.njit(parallel=True)
+def prior_tod2map_jumps(
+    mat: NDArray[np.floating],
+    pars: NDArray[np.floating],
+    imap: NDArray[np.int64],
+):
+    """
+    Compute a naive prior for the jump parameters in place. Like tod2map_jumps but mean instead of sum.
+
+    Parameters
+    ----------
+    mat : NDArray[np.floating]
+        TOD data array, should be flattened.
+    pars : NDArray[np.floating]
+        Array to fill with the stripe parameters, should be (njumps).
+    imap : NDArray[np.int64]
+        Array of indices where the jumps occur, should be (njumps, 2).
+    """
+    pars[:] = 0
+    nseg = imap.shape[0]
+    for seg in nb.prange(nseg):
+        pars[seg] += np.mean(mat[imap[seg][0] : imap[seg] [1]])
