@@ -106,6 +106,7 @@ minkasi_data = {
 }
 tods = minkasi.tods.core.TodVec()
 tod = minkasi.tods.core.Tod(minkasi_data)
+minkasi_data = minkasi.tods.processing.truncate_tod(minkasi_data)
 tods.add_tod(tod)
 
 # here maps is "generalized" as there is no actual map
