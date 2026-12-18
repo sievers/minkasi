@@ -19,7 +19,6 @@ import matplotlib.pyplot as plt
 
 n_det = 2
 scan_len = [1000,1200,900]
-scan_idxs = np.cumsum([0,] + scan_len)
 poly_order = 4
 step_size = 0.5
 
@@ -81,6 +80,7 @@ full_data = np.array(full_data)
 full_mask = np.array(full_mask)
 full_steps = np.array(full_steps)
 full_coeffs = np.array(full_coeffs)
+scan_num = np.concatenate([[i,]*s_l for i,s_l in enumerate(scan_len)])
 
 for i in range(full_data.shape[0]):
     left = np.argwhere(np.diff(full_mask[i,:].astype(int)) == -1).flatten()
@@ -90,7 +90,7 @@ for i in range(full_data.shape[0]):
     axs[0].axvspan(l,r, 0, 0, alpha=0.1, color = line_colors[i], label = f'mask det {i}')
     axs[0].plot(full_data[i,:], color = line_colors[i], label = f'det {i}')
 
-for scan_idx in scan_idxs:
+for scan_idx in np.argwhere(np.diff(scan_num)).flatten():
     axs[0].axvline(scan_idx, color='red')
 axs[0].axvline(scan_idx, 0, 0, color='red', label = 'scan edges')
 axs[0].set_ylabel("Raw Data")
@@ -101,7 +101,7 @@ axs[0].legend()
 minkasi_data = {
     'dat_calib' : full_data,
     'mask' : full_mask,
-    'scan_idxs': scan_idxs,
+    'scan_number': scan_num,
     'fname' : "hello jon"
 }
 tods = minkasi.tods.core.TodVec()
@@ -130,7 +130,7 @@ maps.add_map(jumps)
 
 #and polynomials
 poly_ind = maps.nmap
-poly = minkasi.mapmaking.timestream.tsModel(tods, minkasi.mapmaking.timestream.tsPolyScan, no_dc=True, npoly = poly_order)
+poly = minkasi.mapmaking.timestream.tsModel(tods, minkasi.mapmaking.timestream.tsPolyScan, no_dc=True, order = poly_order)
 maps.add_map(poly)
 
 
@@ -179,10 +179,9 @@ mapset_out=minkasi.mapmaking.run_pcg(rhs,x0,tods,maxiter=250)
 
 
 
-#compare the ply coeffs
-recovered_coeffs = mapset_out.maps[poly_ind].data['hello jon'].params
-recovered_coeffs = np.swapaxes(recovered_coeffs, 0, 1) #permute axes as the params are scan, ndet, time
-param_error = np.abs(full_coeffs[0,:,1:] - recovered_coeffs[0,:,:])
+#compare the poly coeffs
+recovered_coeffs = mapset_out.maps[poly_ind].data['hello jon'].params # should be nvec x ndet
+param_error = np.abs(full_coeffs[0,:,1:] - recovered_coeffs[:,0].reshape(3,4))
 print("coeffs error (should be small):")
 print(param_error)
 

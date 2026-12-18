@@ -8,8 +8,8 @@ try:
     from ..tools import fft
 except ImportError:
     from ..tools import py_fft as fft
-from .map2tod import map2tod_binned_det, map2tod_destriped, map2todbowl, map2tod_jumps, map2tod_polyscan_leg
-from .tod2map import tod2map_binned_det, tod2map_destriped, tod2mapbowl, tod2map_jumps, prior_tod2map_jumps, tod2map_polyscan_leg
+from .map2tod import map2tod_binned_det, map2tod_destriped, map2todbowl, map2tod_jumps
+from .tod2map import tod2map_binned_det, tod2map_destriped, tod2mapbowl, tod2map_jumps, prior_tod2map_jumps
 
 from ..tods.cuts import segs_from_vec
 
@@ -109,7 +109,9 @@ class tsVecs(tsGeneric):
     """
     Generic class for timestreams involving vectors, including tools to go from parameters (maps) to tods and back.
 
-     Example would be fitting polynomials to timestreams. In this case the self.vecs would be the fit polynomials, self.params are the fit parameters of that polynomial. Then map2tod returns the tods predicted by the polynomials and fit parameters, i.e. self.vec@self.params, while tod2map returns the fit parameters that would generate a given tod.
+    Example would be fitting polynomials to timestreams. In this case the self.vecs would be the fit polynomials, self.params are the fit parameters of that polynomial. Then map2tod returns the tods predicted by the polynomials and fit parameters, i.e. self.vec@self.params, while tod2map returns the fit parameters that would generate a given tod.
+
+    Shapes of vecs and params should be such that tod = params.T @ secs works out
 
     Attributes
     ----------
@@ -117,7 +119,7 @@ class tsVecs(tsGeneric):
         name of the tod
     tod: tod object
         tods corresponding to the timestream
-    vecs: n_data x nvec matrix
+    vecs: nvec x ndata matrix
         vectors to which fit parameters are applied.
     ndet: int
         number of detectors in timestream
@@ -262,23 +264,7 @@ class tsNotch(tsGeneric):
 
 class tsPoly(tsVecs):
     """
-    Class for fitting legandre polynomials to tods. Inheritted from tsVecs. Currently no map2tod or tod2map is implemented so this does not work.
-
-    Attributes
-    ----------
-    fname: str
-        name of the tod
-    tod: tod object
-        tods corresponding to the timestream
-    vecs: n_data x nvec matrix
-        Legandre polynomials to which fit parameters are applied.
-    ndet: int
-        number of detectors in timestream
-    nvec: int
-        number of fit polynomials
-    params: np.array, float, nvec x ndet
-        fit parameters for the vecs.
-
+    Class for fitting legandre polynomials to tods. Inheritted from tsVecs.
     """
 
     def __init__(self, tod, order=10):
@@ -302,6 +288,59 @@ class tsPoly(tsVecs):
         self.vecs = (np.polynomial.legendre.legvander(xvec, order).T).copy()
         self.nvec = self.vecs.shape[0]
         self.params = np.zeros([self.nvec, self.ndet])
+
+
+class tsPolyScan(tsVecs):
+    """
+    Class for fitting polynomial to data, (per scan per detector)
+
+    Requires data to have a 'scan_number' key that is the same length as the data and increments with each scan.
+    `np.argwhere(np.diff(scan_number)) != 0 ` is used to generate the edges of each scan.
+    See examples/cuts_n_jumps.py for an example of how to generate this array.
+    """
+
+    def __init__(self, tod, order=10, no_dc = True):
+        """Inherits directly from tsVecs. Methods and arguments are the same, the changes are only to how vecs is defined.
+
+        Parameters
+        ----------
+        tod: tod object
+             tod corresponding to the timestream
+        order: int
+             order of the legandre polynomial to fit to the tod
+        no_dc: bool
+            Skip the zeroth order parameter in the fit
+        """
+
+        self.fname = tod.info["fname"]
+
+        dims = tod.get_data_dims()
+        self.ndata = dims[1]
+        params_per_scan = order - int(no_dc) + 1
+        self.ndet = dims[0]
+
+        #get indexes of scan edges from the scan_number key
+        edges = np.argwhere(np.diff(np.array(tod.info['scan_number'])) != 0).flatten()
+        scan_edges = [0,] + list(edges) + [self.ndata,]
+        n_scans = len(scan_edges) - 1
+
+        #vecs is nvec x ndata (where nvec is the number of fit parameters per detector)
+        self.vecs = np.zeros((params_per_scan*n_scans, self.ndata),)
+
+        offset_order = 0
+        for l, r in zip(scan_edges, scan_edges[1:]):
+            scan_data = r - l 
+            xvec = np.linspace(-1, 1, scan_data)
+            #by default poly produces shape of (data x order)
+            poly = np.polynomial.legendre.legvander(xvec, order)
+            if no_dc:
+                poly = poly[:,1:]
+            # so needs a transpose
+            self.vecs[offset_order:offset_order + params_per_scan, l:r] = poly.T.copy()
+            offset_order+= params_per_scan
+        self.nvec = self.vecs.shape[0]
+        self.params = np.zeros([self.nvec, self.ndet])
+
 
 
 class tsBowl(tsVecs):
@@ -534,7 +573,7 @@ class tsStripes(tsGeneric):
 
 
 
-class tsJumps(object):
+class tsJumps(tsGeneric):
     """
     Class for fitting varying DC levels in timestreams.
 
@@ -558,7 +597,7 @@ class tsJumps(object):
             self.istop = [[]] * ndet
 
         self.imap = np.zeros(0, dtype="int64")
-        self.map = np.zeros(0)
+        self.params = np.zeros(0)
 
 
     def get_imap(self):
@@ -579,7 +618,7 @@ class tsJumps(object):
                 self.imap[icur][0] = istart
                 self.imap[icur][1] = istop
                 icur += 1
-        self.map = np.zeros(len(self.imap))
+        self.params = np.zeros(len(self.imap))
 
 
 
@@ -628,7 +667,7 @@ class tsJumps(object):
             mat = tod.get_data()
         tod2map_jumps(
             mat.reshape(-1), # data 1d view
-            self.map, # mat
+            self.params, # mat
             self.imap, # indexes where to apply
             do_add, # += or = 
         )
@@ -660,43 +699,10 @@ class tsJumps(object):
             mat = tod.get_data()
         map2tod_jumps(
             mat.reshape(-1),
-            self.map,
+            self.params,
             self.imap,
             do_add,
         )
-    def dot(self, other = None) -> float:
-        """
-        Take the dot product of Jumps.
-
-        Parameters
-        ----------
-        other : CutsCompact, default: None
-            The CutsCompact to dot with.
-            If None, this instance will dot with itself.
-
-        Returns
-        -------
-        tot : float
-            The dot product of self.map and other.map.
-        """
-        if other is None:
-            other = self
-        return np.dot(self.map, other.map)
-
-    def axpy(self, common, a: float):
-        """
-        Apply an a*x + y operation to the map.
-        self.map is y.
-
-        Parameters
-        ----------
-        common : CutsCompact
-            Cuts object whose map is x.
-        a : float
-            a from equation above.
-        """
-        self.map = self.map + a * common.map
-
     def get_naive_prior(self, tod):
         '''
         Compute the naive prior for jumps
@@ -705,140 +711,21 @@ class tsJumps(object):
         mat = tod.get_data()
         prior_tod2map_jumps(
             mat.reshape(-1), # data 1d view
-            self.map, # mat
+            self.params, # mat
             self.imap, # indexes where to apply 
         )
-
-
-
-    def apply_prior(self, x, Ax):
-        """
-        Apply prior using this jumps.
-        Prior is applied as Ax = Ax + self*x.
-        If self.map is None nothing is done.
-
-        Parameters
-        ----------
-        x : MapType
-            The map to multiply by to make a prior
-        Ax : MapType
-            Map to add prior to.
-        """
-        if self.map is None:
-            return
-        Ax.map = Ax.map + self.map * x.map
     def copy(self, deep: bool = True):
-        """
-        Make a copy of this jumps.
-
-        Parameters
-        ----------
-        deep : bool
-            If True then map and imap in the copy will be copies not referances.
-
-        Returns
-        -------
-        copy : CutsCompact
-            The copied object.
-        """
         copy = tsJumps(self)
         if deep:
             copy.imap = self.imap.copy()
-            copy.map = self.map.copy()
+            copy.params = self.params.copy()
         else:
             copy.imap = self.imap
-            copy.map = self.map
+            copy.params = self.params
         return copy
 
-    def __mul__(self, to_mul):
-        """
-        Multiply this jumps with another.
-
-        Parameters
-        ----------
-        to_mul : CutsCompact
-            The CutsCompact containing the map to multiply by.
-        """
-        tt = self.copy()
-        tt.map = self.map * to_mul.map
-        return tt
-    
-    def clear(self):
-        """
-        Zero out self.map.
-        Doesn't clear imap.
-        """
-        self.map[:] = 0
-
-    def write(self, fname=None):
-        """
-        Not currently implemented.
-        Will presumably write out the CutsCompact to disk.
-        """
-        pass
 
 
-
-
-
-class tsPolyScan(tsGeneric):
-    """
-    Class for fitting polynomial to data, (per scan per detector)
-    Requires data to have a 'scan_idxs' key which is a list of indexes at the edges of scans
-    These 
-    
-    """
-    def __init__(self, tod, npoly=4, no_dc = False, poly='leg'):
-        # poly order
-        # scan edges
-        # ill leave the AZ thing in just to appease the gods? 
-        if isinstance(
-            tod, tsPolyScan
-        ):  # we're starting a new instance from an old one, e.g. from copy
-            self.npoly = tod.npoly
-            self.ndet = tod.ndet
-            #are copies required?
-            self.scan_edges = tod.scan_edges.copy()
-            self.nscans = tod.nscans
-            self.params = tod.params.copy()
-            self.no_dc = tod.no_dc
-        else:
-            self.no_dc = no_dc
-            self.npoly = npoly
-            if self.no_dc:
-                n_coeffs = self.npoly
-            else:
-                n_coeffs = self.npoly + 1
-            # self.ndet=tod.info['dat_calib'].shape[0]
-            self.ndet = tod.get_ndet()
-            self.scan_edges = np.array(tod.info['scan_idxs'])
-            self.nscans = len(self.scan_edges) -1 
-            #params are the coefs which are 
-            #plus 1 on the coeffs cause a zeroth orer poly has some points...
-            self.params = np.zeros([self.nscans,self.ndet, n_coeffs])
-            #eventually can include other projection operators for other polynomial types
-            if poly != 'leg':
-                raise ValueError("Currently only leg(endre) poly is supported")
-            
-
-    def map2tod(self, tod, dat=None, do_add=True, do_omp=False):
-        """
-        In place apply of the thing
-        may want to be jitted for speed? need to benchmark
-        """
-        if dat is None:
-            # dat=tod.info['dat_calib']
-            dat = tod.get_data()
-        map2tod_polyscan_leg(dat,self.params, self.scan_edges, self.no_dc, do_add)
-
-    def tod2map(self, tod, dat=None, do_add=True, do_omp=False):
-        """
-        Transpose of the vandermond matrix. annoying numpy doesnt have a way to do it
-        """
-        if dat is None:
-            # dat=tod.info['dat_calib']
-            dat = tod.get_data()
-        tod2map_polyscan_leg(dat, self.params, self.scan_edges, self.no_dc, do_add)
 
 
 class tsBinnedAz(tsGeneric):
